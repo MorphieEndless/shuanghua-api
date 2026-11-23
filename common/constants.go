@@ -10,8 +10,10 @@ import (
 	"github.com/google/uuid"
 )
 
+const DefaultVersion = "v0.0.0"
+
 var StartTime = time.Now().Unix() // unit: second
-var Version = "v0.0.0"            // this hard coding will be replaced automatically when building, no need to manually change
+var Version = DefaultVersion      // may be overridden at link time
 var SystemName = "New API"
 var Footer = ""
 var Logo = ""

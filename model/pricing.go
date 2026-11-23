@@ -393,9 +393,44 @@ func updatePricing() {
 			pricing.Tags = meta.Tags
 			pricing.VendorID = meta.VendorID
 		}
+		usageModel := model
+		plugin, ok := pluginGeneration.GetByModel(model)
+		if !ok {
+			if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved {
+				plugin, ok = pluginGeneration.Get(target.PluginKey)
+				if target.Declared != "" {
+					usageModel = target.Declared
+				}
+			}
+		}
+		if ok && plugin != nil {
+			usageSchema, usageExamples := plugin.Meta.UsageForModel(usageModel)
+			pricing.BillingUsageSchema = jsplugin.CloneUsageSchema(usageSchema)
+			pricing.BillingUsageExamples = jsplugin.CloneUsageExamples(usageExamples)
+		}
+		providers := pluginGeneration.PluginsByModel(model)
+		if usageModel != model && usageModel != "" {
+			for _, provider := range pluginGeneration.PluginsByModel(usageModel) {
+				if expression, overridden, _ := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, usageModel); overridden && billing_setting.UseSeedancePluginPrice(provider, expression, model, usageModel) {
+					providers = append(providers, provider)
+				}
+			}
+		}
+		hasProviderOverride, hasSeedancePluginPrice, relayed := false, false, false
+		for _, provider := range providers {
+			if expression, overridden, _ := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, usageModel); overridden {
+				hasProviderOverride = true
+				hasSeedancePluginPrice = hasSeedancePluginPrice || billing_setting.UseSeedancePluginPrice(provider, expression, model, usageModel)
+			}
+			relayed = relayed || provider.Meta.RelaysModel(model)
+		}
 		seedanceNames := append([]string{model}, modelMappedNames[model]...)
 		_, isMediaKit := mediakitModels[model]
-		if seedancePricing, ok := ratio_setting.BuildSeedancePublicPricing(seedanceNames, isMediaKit); ok {
+		var seedancePricing *types.SeedancePublicPricing
+		if !hasSeedancePluginPrice {
+			seedancePricing, _ = ratio_setting.BuildSeedancePublicPricing(seedanceNames, isMediaKit)
+		}
+		if seedancePricing != nil {
 			pricing.BillingMode = "seedance"
 			pricing.Seedance = seedancePricing
 			pricing.QuotaType = 0
@@ -445,27 +480,6 @@ func updatePricing() {
 				}
 			}
 		}
-		usageModel := model
-		plugin, ok := pluginGeneration.GetByModel(model)
-		if !ok {
-			if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved {
-				plugin, ok = pluginGeneration.Get(target.PluginKey)
-				usageModel = target.Declared
-			}
-		}
-		if ok && plugin != nil {
-			usageSchema, usageExamples := plugin.Meta.UsageForModel(usageModel)
-			pricing.BillingUsageSchema = jsplugin.CloneUsageSchema(usageSchema)
-			pricing.BillingUsageExamples = jsplugin.CloneUsageExamples(usageExamples)
-		}
-		providers := pluginGeneration.PluginsByModel(model)
-		hasProviderOverride, relayed := false, false
-		for _, provider := range providers {
-			if _, configured := billing_setting.GetPluginBillingExpr(provider.Meta.Key, model); configured {
-				hasProviderOverride = true
-			}
-			relayed = relayed || provider.Meta.RelaysModel(model)
-		}
 		// The model-level price may be only a chat price: a provider also
 		// relays the model, or the expression reads chat request quantities.
 		// List the providers so those whose tasks it cannot price show as
@@ -475,11 +489,11 @@ func updatePricing() {
 			_, defaultPrice := ratio_setting.GetDefaultModelPriceMap()[model]
 			perCall := pricing.QuotaType == 1 || defaultPrice
 			for _, provider := range providers {
-				schema, examples := provider.Meta.UsageForModel(model)
+				schema, examples := provider.Meta.UsageForModel(usageModel)
 				if schema == nil {
 					schema = map[string]jsplugin.UsageFieldSchema{}
 				}
-				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, "")
+				expression, overridden, hasExpression := billing_setting.ResolveTaskBillingExpr(provider.Meta.Key, model, usageModel)
 				relaysModel := provider.Meta.RelaysModel(model)
 				mode := billing_setting.BillingModeRatio
 				// Inherited ratio pricing prices the provider's tasks per call

@@ -20,6 +20,13 @@ func TestMediaKitPluginPersistsEnhancementAndUsage(t *testing.T) {
 	request := value.(map[string]any)
 	assert.Equal(t, "Bearer ark-secret", request["headers"].(map[string]any)["Authorization"])
 	assert.Equal(t, "480p", request["body"].(map[string]any)["resolution"])
+	value, err = plugin.Engine.Call(t.Context(), "extractUsage", ctx)
+	require.NoError(t, err)
+	estimate := value.(map[string]any)
+	assert.EqualValues(t, 48600, estimate["tokens"])
+	assert.EqualValues(t, 5, estimate["seconds"])
+	assert.Equal(t, "720p", estimate["resolution"])
+	assert.Equal(t, "none", estimate["video_input"])
 	value, err = plugin.Engine.Call(t.Context(), "parseSubmitResponse", ctx, map[string]any{"body": map[string]any{"id": "ark-task"}})
 	require.NoError(t, err)
 	ctx["state"] = value.(map[string]any)["state"]
@@ -49,6 +56,10 @@ func TestMediaKitPluginPersistsEnhancementAndUsage(t *testing.T) {
 	assert.EqualValues(t, 7, result["durationSeconds"])
 	assert.Equal(t, "https://cdn.example/enhanced.mp4", result["url"])
 	assert.NotContains(t, result["state"], "apiKey")
+	value, err = plugin.Engine.Call(t.Context(), "extractUsageOnComplete", ctx, result)
+	require.NoError(t, err)
+	assert.EqualValues(t, 4567, value.(map[string]any)["tokens"])
+	assert.EqualValues(t, 7, value.(map[string]any)["seconds"])
 }
 
 func TestForkVideoDecodersKeepNativeEndpointsAndBoundDuration(t *testing.T) {
@@ -97,6 +108,20 @@ func TestSeedancePluginsPreserveAdaptiveDuration(t *testing.T) {
 			require.NoError(t, err)
 			body := value.(map[string]any)["body"].(map[string]any)
 			assert.EqualValues(t, -1, body["duration"])
+			if key == "doubao-mediakit" {
+				value, err := plugin.Engine.Call(t.Context(), "extractUsage", map[string]any{
+					"model": "doubao-seedance-2-0-260128", "upstreamModel": "mapped-model",
+					"requestBody": map[string]any{"seconds": -1, "prompt": "test", "resolution": "1080p", "metadata": map[string]any{
+						"content": []any{map[string]any{"type": "video_url", "video_url": map[string]any{"url": "https://cdn.example/ref.mp4"}}},
+					}},
+				})
+				require.NoError(t, err)
+				facts := value.(map[string]any)
+				assert.EqualValues(t, 15, facts["seconds"])
+				assert.EqualValues(t, 324000, facts["tokens"])
+				assert.Equal(t, "1080p", facts["resolution"])
+				assert.Equal(t, "video", facts["video_input"])
+			}
 			assert.Equal(t, "mapped-model", body["model"])
 		})
 	}

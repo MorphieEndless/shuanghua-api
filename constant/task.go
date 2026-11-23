@@ -1,6 +1,9 @@
 package constant
 
-const TaskPluginDoubaoMediaKit = "doubao-mediakit"
+const (
+	TaskPluginDoubao         = "doubao"
+	TaskPluginDoubaoMediaKit = "doubao-mediakit"
+)
 
 type TaskPlatform string
 

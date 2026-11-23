@@ -50,4 +50,10 @@ if [ "${merge_status}" -ne 0 ]; then
   echo "Workflow conflicts were resolved by restoring ${workflows_dir} from HEAD."
 fi
 
+if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+  version=$(bash bin/upstream-version.sh HEAD MERGE_HEAD)
+  printf '%s\n' "${version}" > VERSION
+  git add VERSION
+fi
+
 echo "Upstream sync staged. Review with 'git status' and 'git diff --cached', then commit."

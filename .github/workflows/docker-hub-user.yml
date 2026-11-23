@@ -11,9 +11,31 @@ env:
   IMAGE_NAME: yeranshuanghua/shuanghua-api
 
 jobs:
+  version:
+    name: Resolve upstream release version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.upstream.outputs.version }}
+
+    steps:
+      - name: Check out release history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Find the official release in source history
+        id: upstream
+        run: |
+          version=$(bash bin/upstream-version.sh)
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'Building against %s\n' "$version"
+
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
+    needs: version
     permissions:
       contents: read
     strategy:
@@ -32,8 +54,11 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Prepare platform metadata
+        env:
+          UPSTREAM_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          echo "main-${GITHUB_SHA::7}" > VERSION
+          printf '%s\n' "$UPSTREAM_VERSION" > VERSION
+          printf 'FRONTEND_BUILD_REVISION=main-%s\n' "${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -51,6 +76,8 @@ jobs:
           context: .
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
+          build-args: |
+            FRONTEND_BUILD_REVISION=${{ env.FRONTEND_BUILD_REVISION }}
           outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.platform_pair }}
           cache-to: type=gha,mode=max,scope=${{ matrix.platform_pair }}

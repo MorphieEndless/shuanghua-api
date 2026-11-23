@@ -264,6 +264,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	//    不沿用上一次尝试的表达式快照。
 	info.OriginModelName = modelName
 	info.TieredBillingSnapshot = nil
+	info.SeedanceBilling = nil
 	var priceData types.PriceData
 	var err error
 	pluginKey := c.GetString("task_plugin_key")
@@ -278,17 +279,20 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// model-level price. Its tasks share only a per-call price or a usage
 	// expression; any other price would charge them a chat price.
 	relaysModel := pinnedPlugin.Plugin != nil && pinnedPlugin.Plugin.Meta.RelaysModel(modelName)
-	if exists && !billing_setting.TaskPriceExpr(exprStr, overridden, relaysModel) {
-		err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
-		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
-	}
-	seedancePriced, seedanceErr := helper.ApplySeedanceTaskPrice(c, info)
-	if seedanceErr != nil {
-		return nil, service.TaskErrorWrapperLocal(seedanceErr, "model_price_error", http.StatusBadRequest)
+	seedancePriced := false
+	if !overridden || !billing_setting.UseSeedancePluginPrice(pinnedPlugin.Plugin, exprStr, modelName, info.UpstreamModelName) {
+		seedancePriced, err = helper.ApplySeedanceTaskPrice(c, info)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "model_price_error", http.StatusBadRequest)
+		}
 	}
 	if seedancePriced {
 		priceData = info.PriceData
 	} else if useTiered {
+		if exists && !billing_setting.TaskPriceExpr(exprStr, overridden, relaysModel) {
+			err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
+			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		}
 		provider, supported := adaptor.(channel.TaskUsageFactsProvider)
 		if billingexpr.UsesFixedPricing(exprStr) {
 			return nil, service.TaskErrorWrapper(fmt.Errorf("fixed pricing is not supported for task usage expressions"), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)

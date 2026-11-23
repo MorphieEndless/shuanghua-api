@@ -1,7 +1,6 @@
 package ratio_setting
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -171,17 +170,17 @@ func DefaultSeedanceSuperResolutionJSON() string {
 }
 
 func ValidateSeedancePricesJSON(value string) error {
-	_, err := decodeSeedancePricesJSON(value)
+	_, err := DecodeSeedancePricesJSON(value)
 	return err
 }
 
 func ValidateSeedanceSuperResolutionJSON(value string) error {
-	_, err := decodeSeedanceSuperResolutionJSON(value)
+	_, err := DecodeSeedanceSuperResolutionJSON(value)
 	return err
 }
 
 func LoadSeedancePricesFromJSONString(value string) {
-	prices, err := decodeSeedancePricesJSON(value)
+	prices, err := DecodeSeedancePricesJSON(value)
 	if err != nil {
 		common.SysError("加载 Seedance 价格失败，将使用默认价格表: " + err.Error())
 		prices = cloneSeedancePrices(defaultSeedancePrices)
@@ -194,7 +193,7 @@ func LoadSeedancePricesFromJSONString(value string) {
 }
 
 func LoadSeedanceSuperResolutionFromJSONString(value string) {
-	price, err := decodeSeedanceSuperResolutionJSON(value)
+	price, err := DecodeSeedanceSuperResolutionJSON(value)
 	if err != nil {
 		common.SysError("加载 Seedance 超分价格失败，将使用默认价格: " + err.Error())
 		price = officialSeedanceSuperResolution
@@ -240,13 +239,13 @@ func currentSeedancePrices() map[string]SeedanceModelPrice {
 	return currentSeedanceRuntime().Prices
 }
 
-func decodeSeedancePricesJSON(value string) (map[string]SeedanceModelPrice, error) {
+func DecodeSeedancePricesJSON(value string) (map[string]SeedanceModelPrice, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || trimmed == "null" {
 		return map[string]SeedanceModelPrice{}, nil
 	}
 	var prices map[string]SeedanceModelPrice
-	if err := json.Unmarshal([]byte(trimmed), &prices); err != nil {
+	if err := common.UnmarshalJsonStr(trimmed, &prices); err != nil {
 		return nil, fmt.Errorf("seedance prices must be a JSON object: %w", err)
 	}
 	if prices == nil {
@@ -271,13 +270,13 @@ func decodeSeedancePricesJSON(value string) (map[string]SeedanceModelPrice, erro
 	return normalized, nil
 }
 
-func decodeSeedanceSuperResolutionJSON(value string) (SeedanceSuperResolutionPrice, error) {
+func DecodeSeedanceSuperResolutionJSON(value string) (SeedanceSuperResolutionPrice, error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || trimmed == "null" {
 		return officialSeedanceSuperResolution, nil
 	}
 	var price SeedanceSuperResolutionPrice
-	if err := json.Unmarshal([]byte(trimmed), &price); err != nil {
+	if err := common.UnmarshalJsonStr(trimmed, &price); err != nil {
 		return SeedanceSuperResolutionPrice{}, fmt.Errorf("seedance super-resolution prices must be a JSON object: %w", err)
 	}
 	if !isFiniteNonNegative(price.From480To720) {
@@ -336,10 +335,12 @@ func normalizeSeedanceResolution(resolution string) string {
 	}
 }
 
-func lookupSeedanceCell(prices SeedanceModelPrice, resolution string, hasVideo bool) (float64, bool) {
-	bucket := prices.Text
+// UnitPriceRMB applies the legacy resolution fallbacks within one input tier.
+func (price SeedanceModelPrice) UnitPriceRMB(resolution string, hasVideo bool) (float64, bool) {
+	resolution = normalizeSeedanceResolution(resolution)
+	bucket := price.Text
 	if hasVideo {
-		bucket = prices.Video
+		bucket = price.Video
 	}
 	if value, ok := bucket[resolution]; ok && value > 0 {
 		return value, true
@@ -375,7 +376,10 @@ func seedanceBaselinePrice(prices SeedanceModelPrice) float64 {
 }
 
 func ResolveSeedanceModel(modelNames ...string) (SeedanceModelPrice, string, bool) {
-	prices := currentSeedancePrices()
+	return ResolveSeedanceModelPrice(currentSeedancePrices(), modelNames...)
+}
+
+func ResolveSeedanceModelPrice(prices map[string]SeedanceModelPrice, modelNames ...string) (SeedanceModelPrice, string, bool) {
 	seen := make(map[string]struct{}, len(modelNames))
 	for _, name := range modelNames {
 		name = strings.TrimSpace(name)
@@ -423,7 +427,7 @@ func GetSeedanceUnitPriceRMB(modelName, resolution string, hasVideo bool) (float
 	if !ok {
 		return 0, false
 	}
-	return lookupSeedanceCell(prices, normalizeSeedanceResolution(resolution), hasVideo)
+	return prices.UnitPriceRMB(resolution, hasVideo)
 }
 
 func LookupSeedanceUnitPriceRMB(resolution string, hasVideo bool, modelNames ...string) (float64, string, bool) {
@@ -431,7 +435,7 @@ func LookupSeedanceUnitPriceRMB(resolution string, hasVideo bool, modelNames ...
 	if !ok {
 		return 0, "", false
 	}
-	unit, found := lookupSeedanceCell(prices, normalizeSeedanceResolution(resolution), hasVideo)
+	unit, found := prices.UnitPriceRMB(resolution, hasVideo)
 	if !found {
 		return 0, matched, false
 	}
@@ -627,10 +631,10 @@ func BuildSeedancePublicPricing(modelNames []string, superResolution bool) (*typ
 		"4k":    SeedanceTokensPerSecond("4k"),
 	}
 	for _, resolution := range []string{"480p", "720p", "1080p", "4k"} {
-		if unit, found := lookupSeedanceCell(prices, resolution, false); found {
+		if unit, found := prices.UnitPriceRMB(resolution, false); found {
 			textRMB[resolution] = SeedancePerSecondRMB(unit, resolution)
 		}
-		if unit, found := lookupSeedanceCell(prices, resolution, true); found {
+		if unit, found := prices.UnitPriceRMB(resolution, true); found {
 			videoRMB[resolution] = SeedancePerSecondRMB(unit, resolution)
 		}
 	}
@@ -657,8 +661,8 @@ func BuildSeedancePublicPricing(modelNames []string, superResolution bool) (*typ
 
 func seedanceOutputPerSecondRMB(prices SeedanceModelPrice, hasVideo bool, sr SeedanceSuperResolutionPrice) map[string]float64 {
 	out := make(map[string]float64, 3)
-	unit480, has480 := lookupSeedanceCell(prices, "480p", hasVideo)
-	unit720, has720 := lookupSeedanceCell(prices, "720p", hasVideo)
+	unit480, has480 := prices.UnitPriceRMB("480p", hasVideo)
+	unit720, has720 := prices.UnitPriceRMB("720p", hasVideo)
 	if has480 && sr.From480To720 > 0 {
 		out["480p"] = SeedancePerSecondRMB(unit480, "480p") + sr.From480To720
 	}

@@ -48,6 +48,9 @@ var buildFS embed.FS
 //go:embed web/dist/index.html
 var indexPage []byte
 
+//go:embed VERSION
+var buildVersion string
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
@@ -324,6 +327,10 @@ func InitResources() error {
 		}
 	}
 
+	if version := strings.TrimSpace(buildVersion); common.Version == common.DefaultVersion && version != "" {
+		common.Version = version
+	}
+
 	// 加载环境变量
 	common.InitEnv()
 
@@ -366,6 +373,9 @@ func InitResources() error {
 		}
 		if err := model.MigrateSensitiveWords(); err != nil {
 			common.SysError(common.LogText("failed to migrate sensitive words: %s", err.Error()))
+		}
+		if err := model.MigrateSeedancePluginPricing(); err != nil {
+			common.SysError(common.LogText("failed to migrate Seedance plugin pricing: %s", err.Error()))
 		}
 	}
 	model.InitOptionMap()

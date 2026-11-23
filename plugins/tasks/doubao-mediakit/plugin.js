@@ -1,24 +1,46 @@
 // new-api fork: Ark generation followed by MediaKit enhancement. Secrets stay
 // in channel configuration; durable state contains only task facts.
+const arkTokensPerSecond = { "480p": 9720, "720p": 21600 };
+const resolutionLabels = {
+  "480p": { en: "480p → 720p", zh: "480p → 720p" },
+  "720p": { en: "480p → 1080p", zh: "480p → 1080p" },
+  "1080p": { en: "720p → 1080p", zh: "720p → 1080p" },
+};
+const maxDurationByModel = {
+  "doubao-seedance-1-0-pro-250528": 12,
+  "doubao-seedance-1-0-lite-t2v": 12,
+  "doubao-seedance-1-0-lite-i2v": 12,
+  "doubao-seedance-1-5-pro-251215": 12,
+  "doubao-seedance-2-0-260128": 15,
+  "doubao-seedance-2-0-fast-260128": 15,
+  "doubao-seedance-2-5-260628": 30,
+};
+
 export const meta = {
   apiVersion: 1,
   key: "doubao-mediakit",
   name: "DoubaoVideoMediaKit",
-  version: "1.0.0",
+  version: "1.1.0",
   requiredCapabilities: ["duration-auto@1"],
   author: { name: "QuantumNous" },
   icon: "Doubao.Color",
   fetchMode: "per_task",
   baseUrl: "https://ark.cn-beijing.volces.com",
-  models: [
-    "doubao-seedance-1-0-pro-250528",
-    "doubao-seedance-1-0-lite-t2v",
-    "doubao-seedance-1-0-lite-i2v",
-    "doubao-seedance-1-5-pro-251215",
-    "doubao-seedance-2-0-260128",
-    "doubao-seedance-2-0-fast-260128",
-    "doubao-seedance-2-5-260628",
-  ],
+  models: Object.keys(maxDurationByModel),
+  usageSchema: {
+    tokens: { type: "number", unit: "token", description: { en: "Video generation token unit price", zh: "视频生成 Token 单价" } },
+    seconds: { type: "number", unit: "second", description: { en: "Super-resolution unit price", zh: "视频超分单价" } },
+    resolution: { enum: Object.keys(resolutionLabels), enumLabels: resolutionLabels, description: { en: "Super-resolution tier", zh: "视频超分档位" } },
+    video_input: {
+      enum: ["none", "video"],
+      enumLabels: { none: { en: "No reference video", zh: "无参考视频" }, video: { en: "With reference video", zh: "有参考视频" } },
+      description: { en: "Reference video input", zh: "参考视频输入" },
+    },
+  },
+  usageExamples: Object.keys(resolutionLabels).map((resolution) => ({
+    label: resolutionLabels[resolution].en + " · 5s",
+    facts: { tokens: arkTokensPerSecond[resolutionPolicy({ resolution }).source] * 5, seconds: 5, resolution: resolution, video_input: "none" },
+  })),
   allowedHosts: ["amk.cn-beijing.volces.com"],
   routes: [
     { method: "POST", path: "/doubao-mediakit/api/v3/contents/generations/tasks", type: "submit", decode: "createTask", render: "taskStatus" },
@@ -42,7 +64,7 @@ function credentials(ctx) {
 function resolutionPolicy(request) {
   const resolution = String((request.metadata || {}).resolution || request.resolution || "720p").toLowerCase();
   if (!["480p", "720p", "1080p"].includes(resolution)) throw new Error("resolution must be 480p, 720p, or 1080p");
-  return { source: resolution === "1080p" ? "720p" : "480p", target: resolution === "480p" ? "720p" : "1080p" };
+  return { requested: resolution, source: resolution === "1080p" ? "720p" : "480p", target: resolution === "480p" ? "720p" : "1080p" };
 }
 
 function duration(request) {
@@ -53,9 +75,8 @@ function duration(request) {
   return seconds;
 }
 
-export function buildSubmitRequest(ctx) {
+function generationBody(ctx, policy) {
   const req = ctx.requestBody || {};
-  const policy = resolutionPolicy(req);
   const body = Object.assign({}, req.metadata || {}, { model: ctx.upstreamModel || req.model, resolution: policy.source, duration: duration(req) });
   const content = Array.isArray(body.content) ? body.content.slice() : [];
   if (req.prompt && !content.some((item) => item.type === "text")) content.push({ type: "text", text: req.prompt });
@@ -67,6 +88,26 @@ export function buildSubmitRequest(ctx) {
     if (!Number.isInteger(frames) || frames <= 0 || frames > 3600 * 24) throw new Error("frames must be between 1 and 86400");
     delete body.duration;
   }
+  return body;
+}
+
+export function extractUsage(ctx) {
+  if (ctx.usagePurpose === "billing_ratios") return null;
+  const policy = resolutionPolicy(ctx.requestBody || {});
+  const body = generationBody(ctx, policy);
+  // Adaptive duration reserves the model's maximum before the upstream picks it.
+  let seconds = body.duration;
+  if (body.frames !== undefined) seconds = Number(body.frames) / 24;
+  else if (seconds === -1) {
+    const model = Object.hasOwn(maxDurationByModel, body.model) ? body.model : ctx.model;
+    seconds = Object.hasOwn(maxDurationByModel, model) ? maxDurationByModel[model] : 30;
+  }
+  const hasVideo = body.content.some((item) => item && (item.type === "video_url" || item.video_url != null));
+  return { tokens: seconds * arkTokensPerSecond[policy.source], seconds: seconds, resolution: policy.requested, video_input: hasVideo ? "video" : "none" };
+}
+
+export function buildSubmitRequest(ctx) {
+  const body = generationBody(ctx, resolutionPolicy(ctx.requestBody || {}));
   return {
     url: ctx.baseUrl + "/api/v3/contents/generations/tasks",
     method: "POST",
@@ -77,11 +118,26 @@ export function buildSubmitRequest(ctx) {
 
 export function parseSubmitResponse(ctx, resp) {
   if (!resp.body || !resp.body.id) throw new Error("Ark response has no task ID");
+  const policy = resolutionPolicy(ctx.requestBody);
   return {
     taskId: resp.body.id,
     taskData: resp.body,
-    state: { phase: "generation", arkTaskId: resp.body.id, resolution: resolutionPolicy(ctx.requestBody).target, clientToken: "new-api-" + ctx.publicTaskId },
+    state: { phase: "generation", arkTaskId: resp.body.id, resolution: policy.target, sourceResolution: policy.source, clientToken: "new-api-" + ctx.publicTaskId },
   };
+}
+
+export function extractUsageOnComplete(ctx, result) {
+  if (result.status !== "SUCCESS") return {};
+  const state = ctx.state || {};
+  const tokens = Number(result.total_tokens ?? state.tokens);
+  const duration = Number(result.duration_seconds ?? state.duration);
+  const tokensPerSecond = arkTokensPerSecond[state.sourceResolution];
+  const facts = {};
+  if (Number.isFinite(tokens) && tokens > 0) facts.tokens = tokens;
+  if (Number.isFinite(duration) && duration > 0) facts.seconds = Math.min(duration, 3600);
+  else if (facts.tokens && tokensPerSecond) facts.seconds = Math.min(facts.tokens / tokensPerSecond, 3600);
+  if (!facts.tokens && facts.seconds && tokensPerSecond) facts.tokens = facts.seconds * tokensPerSecond;
+  return facts;
 }
 
 export function buildQueryRequest(ctx) {

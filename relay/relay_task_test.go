@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/plugins"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
@@ -491,6 +492,61 @@ func TestSharedTaskBillingExpressionSelectionAndFrozenSettlement(t *testing.T) {
 			assert.Equal(t, float64(2), info.TieredBillingSnapshot.UsageFacts[field])
 			assert.Equal(t, 2*info.TieredBillingSnapshot.EstimatedQuotaAfterGroup, result.ActualQuotaAfterGroup)
 			assert.Equal(t, tc.wantExpr, info.TieredBillingSnapshot.ExprString)
+		})
+	}
+}
+
+func TestSeedancePluginPriceTakesOverLegacyEstimate(t *testing.T) {
+	const modelName = "doubao-seedance-2-0-260128"
+	for _, tc := range []struct {
+		name, plugin, expression string
+		estimatedUSD             float64
+		partialAlias             bool
+	}{
+		{"doubao", constant.TaskPluginDoubao, `tier("migration", u("tokens") * 4 / 1000000)`, 0.432, false},
+		{"mediakit", constant.TaskPluginDoubaoMediaKit, `tier("migration", u("tokens") * 3 / 1000000 + u("seconds") * 0.03)`, 0.2958, false},
+		{"alias with an incomplete legacy price", constant.TaskPluginDoubao, `tier("migration", u("tokens") * 4 / 1000000)`, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(ratio_setting.RebuildSeedancePriceIndex)
+			saveBillingConfig(t)
+			ratio_setting.LoadSeedancePricesFromJSONString(ratio_setting.DefaultSeedancePricesJSON())
+			source, err := plugins.Source(tc.plugin)
+			require.NoError(t, err)
+			registry := pluginruntime.NewRegistry()
+			plugin, err := registry.RegisterFactory(source, pluginruntime.Options{Key: tc.plugin})
+			require.NoError(t, err)
+			requestModel, modelMapping := modelName, ""
+			if tc.partialAlias {
+				requestModel = "partial-seedance"
+				modelMapping = `{"partial-seedance":"` + modelName + `"}`
+				ratio_setting.LoadSeedancePricesFromJSONString(`{"partial-seedance":{"text":{"720p":24}}}`)
+			}
+			c, info := newTaskSubmitContext(t, requestModel, modelMapping)
+			c.Set("group", "default")
+			common.SetContextKey(c, constant.ContextKeyChannelKey, "test-ark|test-media")
+			c.Set("task_request", map[string]any{"model": requestModel, "prompt": "test", "seconds": 5, "metadata": map[string]any{"resolution": "720p"}})
+			c.Set(pluginruntime.ContextKeyPinnedPlugin, pluginruntime.PinnedPlugin{Generation: registry.Generation(), Plugin: plugin})
+			info.OriginModelName, info.UserGroup, info.UsingGroup = requestModel, "default", "default"
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.PluginBillingExprOption: `{}`}))
+			_, taskErr := RelayTaskSubmit(c, info)
+			require.NotNil(t, taskErr) // The fixture stops at reservation.
+			require.NotNil(t, info.SeedanceBilling, "%+v", taskErr)
+			overrides, err := common.Marshal(map[string]string{billing_setting.PluginBillingExprKey(tc.plugin, modelName): tc.expression})
+			require.NoError(t, err)
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{billing_setting.PluginBillingExprOption: string(overrides)}))
+			_, taskErr = RelayTaskSubmit(c, info)
+			require.NotNil(t, taskErr)
+			if tc.partialAlias {
+				require.NotNil(t, info.SeedanceBilling, "%+v", taskErr)
+				assert.Equal(t, requestModel, info.SeedanceBilling.MatchedModel)
+				assert.Nil(t, info.TieredBillingSnapshot)
+				return
+			}
+			require.NotNil(t, info.TieredBillingSnapshot, "%+v", taskErr)
+			assert.Nil(t, info.SeedanceBilling)
+			assert.Equal(t, tc.expression, info.TieredBillingSnapshot.ExprString)
+			assert.InDelta(t, tc.estimatedUSD, info.TieredBillingSnapshot.EstimatedQuotaBeforeGroup/common.QuotaPerUnit, 1e-9)
 		})
 	}
 }

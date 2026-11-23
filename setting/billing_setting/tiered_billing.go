@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -146,6 +147,31 @@ func TaskExprCompatible(expression string, schema map[string]jsplugin.UsageField
 		}
 	}
 	return !billingexpr.UsesFixedPricing(expression) && !billingexpr.UsesChatQuantities(expression)
+}
+
+// UseSeedancePluginPrice reports whether an explicit provider price can
+// replace the legacy Seedance price on this plugin version.
+func UseSeedancePluginPrice(plugin *jsplugin.LoadedPlugin, expression, model, mappedModel string) bool {
+	if plugin == nil || plugin.Engine == nil || (plugin.Meta.Key != constant.TaskPluginDoubao && plugin.Meta.Key != constant.TaskPluginDoubaoMediaKit) {
+		return false
+	}
+	if !plugin.Engine.HasExport("extractUsage") || !plugin.Engine.HasExport("extractUsageOnComplete") {
+		return false
+	}
+	if mappedModel != "" && mappedModel != model {
+		if _, exact := GetPluginBillingExpr(plugin.Meta.Key, model); !exact {
+			// An alias whose own legacy price was left in place must not pick
+			// up a migrated price for a different model's legacy row.
+			if _, legacyModel, hasLegacyPrice := ratio_setting.ResolveSeedanceModel(model); hasLegacyPrice {
+				_, mappedLegacyModel, _ := ratio_setting.ResolveSeedanceModel(mappedModel)
+				if legacyModel != mappedLegacyModel {
+					return false
+				}
+			}
+		}
+	}
+	schema, _ := plugin.Meta.UsageForModels(mappedModel, model)
+	return TaskExprCompatible(expression, schema)
 }
 
 // TaskPriceExpr reports whether expression can be a plugin's task price. An

@@ -1,5 +1,9 @@
 # new-api 工程记忆
 
+## 版本显示
+
+- Docker Hub 发布从官方仓库查询发布 tag，并在构建提交的所有祖先中选取最高版本写入 `VERSION`。本地源码构建使用仓库中的 `VERSION`，上游同步脚本在提交合并前用 `HEAD` 和 `MERGE_HEAD` 更新它。控制台读取 `/api/status` 的 `version`，前端构建标识仍应区分同一上游版本上的不同 fork 提交。
+
 ## 转发运行时
 
 - 流式转发由 `relay/helper/stream_scanner.go` 的请求处理协程统一调用数据回调、发送心跳和记录终态；上游读取协程只传递原始行与读取结果。接管流之前须等待请求准备阶段的 `streamKeepAliveWriter` 心跳退出，再修改响应头。必须先处理已读取的数据，再记录 EOF，避免正常结束掩盖回调错误。取消请求要立即关闭上游，即使下游回调尚未返回；返回前须等待关闭与读取完成。
@@ -60,6 +64,7 @@
 ## 视频插件兼容路由
 
 - `SetVideoRouter` 的 Ark 和 xAI 提交别名沿用共享视频协议选渠道，Ark 路径可选中已绑定的 MediaKit 渠道。插件原生协议仍可通过 `/doubao`、`/doubao-mediakit` 和 `/xai` 前缀访问。`GET /v1/videos/:task_id` 依据已保存的提交路径转交原生查询；缺少执行快照或使用 xAI 插件 1.0/1.1 的历史任务走旧渲染。回归入口为 `TestBuiltInPluginRoutesAreServedBesideHostRoutes` 和 `TestGetOpenAIVideoRouteHandsNativeXAITaskToPluginQuery`。
+- `ForkSeedancePluginPricingV1` 在升级时按已保存的 `USDExchangeRate` 将 Seedance 人民币单价转为 `doubao` 和 `doubao-mediakit` 的用量表达式。MediaKit 的超分档位区分 480→720、480→1080 和 720→1080，按源分辨率 Token 与成片秒数分别计费。旧任务用原计费快照，存在独立旧价而缺少完整迁移档位的别名继续走旧价。回归入口为 `TestSeedancePluginPricingMigration` 和 `TestSeedancePluginPriceTakesOverLegacyEstimate`。
 
 ## 测试与竞态验证
 
