@@ -1,0 +1,50 @@
+name: Build Audit Binary
+
+on:
+  push:
+    branches:
+      - build/audit-bin
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Prepare dummy frontend & build binary
+        env:
+          GO111MODULE: on
+          CGO_ENABLED: 0
+          GOWORK: off
+          GOOS: linux
+          GOARCH: amd64
+          GOEXPERIMENT: greenteagc
+        run: |
+          mkdir -p web/dist
+          echo '<!doctype html><html><body>audit-placeholder</body></html>' > web/dist/index.html
+          go mod download
+          go build -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$(cat VERSION)'" -o new-api
+          tar -czf shuanghua-api-linux-amd64.tar.gz new-api
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shuanghua-api-linux-amd64
+          path: shuanghua-api-linux-amd64.tar.gz
+          retention-days: 3
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete audit-bin-8052c1d -y || true
+          gh release create audit-bin-8052c1d shuanghua-api-linux-amd64.tar.gz \
+            --title "Audit Binary (8052c1d)" \
+            --notes "Headless backend binary built from 8052c1d for isolated vulnerability reproduction." \
+            --target "${{ github.sha }}" \
+            --prerelease
